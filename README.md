@@ -1,97 +1,72 @@
 # vurev
 
-Small TypeScript command for ptr report across DNS records, written so the output can be committed and diffed.
+Image metadata scrubber CLI: vurev shows what a photo says about you and removes it without touching a single pixel.
 
-vurev - ptr report for DNS records, in TypeScript
+## What hides in a picture
 
+A phone photo can record the coordinates where you stood, the serial number of the lens, the owner name typed during setup, and a small preview image of the frame before you cropped it. Share the file and all of that travels with it.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about ptr report
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/vurev/releases) and [wiki](https://github.com/gomyx/vurev/wiki)
-
-## Motivation
-
-Background. Trailing dots make a name absolute; without one it may be completed with a search domain. On top of that, SPF allows at most 10 DNS lookups during evaluation.
-
-## Running it
+## Look first
 
 ```sh
-npx vurev sample.dns
+vurev show beach.jpg
 ```
 
-From code:
-
-```ts
-import { run } from "./index";
-
-process.exitCode = run(["--format ndjson", "sample.dns"]);
+```
+gps          52.3702 N, 4.8952 E
+body serial  042119007731
+owner        M. de Vries
+thumbnail    160x120 (differs from main image)
+orientation  rotate 90
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+The thumbnail warning means the preview does not match the picture, which usually indicates a crop or a blur that the preview never received.
 
-## What it catches
-
-- Wildcard records do not match names that exist with other types.
-- A CNAME cannot coexist with other records at the same name.
-- TTLs are cached by resolvers, so lowering one takes effect only after the old TTL.
-
-## Getting it
+## Then strip
 
 ```sh
-npm install github:gomyx/vurev
+vurev strip beach.jpg -o beach.clean.jpg
 ```
 
-Single file, standard library only. Works on Node 20 or newer.
+For JPEG the tool copies compressed scan data byte for byte and drops the APP1, APP13 and comment segments. For PNG it keeps the chunks required for decoding and discards `tEXt`, `iTXt`, `zTXt`, `eXIf` and `tIME`. No recompression happens, so quality cannot degrade.
 
-## Flags
+## Things worth keeping
 
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--write` | save a repaired copy as <input>.fixed |
-| `--limit N` | inspect at most N records |
-| `--format ndjson` | one JSON object per finding |
-| `--fail-fast` | stop at the first finding |
+Two fields change how the image looks, and removing them blindly causes complaints:
 
-## Known gaps
+| Field | Default | Flag to remove |
+|---|---|---|
+| orientation | kept as a minimal Exif block | `--drop-orientation` |
+| ICC colour profile | kept | `--drop-icc` |
 
-Speed is secondary to correct, repeatable results.
+Wide gamut photos look washed out without their profile. Sideways photos confuse everyone.
 
-## Helping out
+`--keep copyright,artist` preserves attribution while removing location and device details.
 
-Patches with a fixture are easy to merge.
+## Batches
 
-## Notes on DNS records
-
-Trailing dots make a name absolute; without one it may be completed with a search domain. SPF allows at most 10 DNS lookups during evaluation. Wildcard records do not match names that exist with other types. A CNAME cannot coexist with other records at the same name. TTLs are cached by resolvers, so lowering one takes effect only after the old TTL. TXT records longer than 255 bytes are split into several strings.
-
-## Sample output
-
-```
-vurev [note] record #1: trailing dots make a name absolute; without one it may be co
-vurev [pass] record #2: SPF allows at most 10 DNS lookups during evaluation
-vurev [repair] record #3: wildcard records do not match names that exist with other ty
-vurev [pass] record #4: a CNAME cannot coexist with other records at the same name
-vurev [pass] record #5: TTLs are cached by resolvers, so lowering one takes effect o
+```sh
+vurev strip -r ./export --in-place --backup .orig
 ```
 
-## Tests
+Files are written to a temporary name and renamed into position, so an interrupted run leaves either the old file or the new one. Without `--backup`, the `--in-place` flag asks for confirmation.
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+## Install
 
-## Choices made
+vurev is a single Zig program. `zig build -Doptimize=ReleaseSafe` produces the binary, with no libraries to install beside it.
 
-Ambiguity is reported, never guessed. Output is ordered and reproducible. Flags only, no config file.
+## Limits
 
-## History
+HEIC and camera raw formats are shown but not rewritten; their containers store offsets that are easy to corrupt, and vurev would rather decline than damage a negative. Nothing here can remove what is visible in the frame. A street sign, a reflection or a screen in the background identifies a place as well as any coordinate.
 
-- v0.1.0: initial tagged release.
+Sidecar files are a separate matter. If your editor wrote `beach.xmp` next to the photo, it may hold the same location, and vurev lists such neighbours so you remember to leave them out of the upload.
 
-## Scope
+## Checking the result
 
-vurev only handles ptr report for DNS records. Anything outside that, such as converting formats or fixing unrelated problems, is left to other tools so the output stays small and predictable.
+Run `vurev show` on the cleaned copy. The expected answer is two lines at most, orientation and colour profile. Anything else means the file uses a vendor segment the program does not recognise, and it prints the segment marker and size so you can decide whether to drop it with `--drop-marker APP4`.
+
+Some upload services strip metadata themselves and some preserve every byte, including attachments on issue trackers and files in shared drives. Cleaning before the file leaves your machine means you never have to remember which kind you are dealing with.
+
+## Return codes
+
+0 on success, 1 if any file was skipped because of its format, 2 if a write failed. A failed write leaves the source untouched.
